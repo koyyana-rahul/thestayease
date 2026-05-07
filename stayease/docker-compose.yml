@@ -1,0 +1,37 @@
+version: "3.8"
+services:
+  mongo:
+    image: mongo:6
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - 27017:27017
+
+  redis:
+    image: redis:7
+    ports:
+      - 6379:6379
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - MONGO_URI=mongodb://mongo:27017/stayease
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - mongo
+      - redis
+    ports:
+      - 5000:5000
+
+  client:
+    image: nginx:alpine
+    ports:
+      - 3000:80
+    volumes:
+      - ./client/dist:/usr/share/nginx/html:ro
+
+volumes:
+  mongo-data:
