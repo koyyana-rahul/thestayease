@@ -5,7 +5,7 @@ async function connectDB() {
 
   if (!uri) {
     throw new Error(
-      "MONGO_URI is not defined. Create a root .env file and set MONGO_URI.",
+      "MONGO_URI is not defined. Create server/.env and set MONGO_URI.",
     );
   }
 

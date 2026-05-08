@@ -30,8 +30,9 @@ const userService = {
     const { data } = await api.post("/users/change-phone", { phone });
     return data;
   },
-  verifyNewPhone: async (otp) => {
-    const { data } = await api.post("/users/verify-new-phone", { otp });
+  verifyNewPhone: async (payload) => {
+    const body = typeof payload === "string" ? { otp: payload } : payload || {};
+    const { data } = await api.post("/users/verify-new-phone", body);
     return data;
   },
   getSessions: async (currentToken) => {

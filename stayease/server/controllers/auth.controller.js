@@ -6,7 +6,7 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/apiError");
 const { isStrongPassword } = require("../utils/password");
 const { sendEmail } = require("../utils/email");
-const { sendSms } = require("../utils/sms");
+const { verifyFirebasePhoneIdToken } = require("../utils/firebaseAuth");
 
 const ACCESS_TOKEN_EXPIRES_IN = "15m";
 const REFRESH_TOKEN_EXPIRES_IN = "30d";
@@ -68,9 +68,10 @@ async function issueVerificationMessages(user, plainOtp, plainEmailToken) {
 
   if (plainOtp) {
     jobs.push(
-      sendSms({
-        phone: user.phone,
-        message: `Your StayEase verification code is ${plainOtp}`,
+      sendEmail({
+        to: user.email,
+        subject: "StayEase phone verification code",
+        text: `Your StayEase phone verification code is ${plainOtp}. If you are using Firebase phone auth in the app, complete verification there and submit Firebase idToken to backend.`,
       }),
     );
   }
@@ -264,18 +265,45 @@ exports.sendOtp = asyncHandler(async (req, res) => {
   user.lastOtpSentAt = new Date();
   await user.save();
 
-  await sendSms({
-    phone: normalizedPhone,
-    message: `Your StayEase verification code is ${otp}`,
-  });
+  await Promise.allSettled([
+    sendEmail({
+      to: user.email,
+      subject: "StayEase OTP Verification",
+      text: `Your StayEase verification code is ${otp}. If using Firebase phone auth, complete Firebase OTP flow on client and send Firebase idToken to /api/auth/verify-otp.`,
+    }),
+  ]);
 
-  return res
-    .status(200)
-    .json({ success: true, message: "OTP sent", resendAfter: 60 });
+  return res.status(200).json({
+    success: true,
+    message:
+      "OTP sent to email. For SMS OTP, use Firebase phone auth in client and verify with idToken.",
+    resendAfter: 60,
+  });
 });
 
 exports.verifyOtp = asyncHandler(async (req, res) => {
-  const { phone, otp } = req.body;
+  const { phone, otp, idToken } = req.body;
+
+  if (idToken) {
+    const user = await User.findOne({ phone: normalizePhone(phone) });
+    if (!user) {
+      throw new ApiError("Validation failed", 404, [
+        { field: "phone", message: "Phone not found" },
+      ]);
+    }
+
+    await verifyFirebasePhoneIdToken(idToken, phone);
+    user.isPhoneVerified = true;
+    user.otpCode = null;
+    user.otpExpiry = null;
+    await user.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Phone verified via Firebase",
+    });
+  }
+
   const user = await User.findOne({ phone: normalizePhone(phone) }).select(
     "+otpCode",
   );

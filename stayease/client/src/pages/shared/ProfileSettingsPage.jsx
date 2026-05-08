@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import toast from "react-hot-toast";
+import { RecaptchaVerifier, signInWithPhoneNumber } from "firebase/auth";
 import ReactCrop, { centerCrop, makeAspectCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import { useDispatch, useSelector } from "react-redux";
 import PasswordStrengthMeter from "../../components/PasswordStrengthMeter";
 import userService from "../../services/userService";
 import authService from "../../services/authService";
+import { firebaseAuth } from "../../services/firebase";
 import { clearCredentials, updateUser } from "../../store/authSlice";
 
 const sectionCard =
@@ -85,7 +87,10 @@ export default function ProfileSettingsPage({ role = "tenant" }) {
   const [newPhone, setNewPhone] = useState("");
   const [phoneOtpOpen, setPhoneOtpOpen] = useState(false);
   const [phoneOtp, setPhoneOtp] = useState("");
+  const [phoneFirebaseConfigured, setPhoneFirebaseConfigured] = useState(true);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const phoneRecaptchaRef = useRef(null);
+  const phoneConfirmationRef = useRef(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteText, setDeleteText] = useState("");
   const [passwordForm, setPasswordForm] = useState({
@@ -249,18 +254,74 @@ export default function ProfileSettingsPage({ role = "tenant" }) {
 
   const saveChangePhone = async () => {
     try {
-      await userService.changePhone(newPhone);
+      const normalizedPhone = String(newPhone || "").startsWith("+")
+        ? newPhone
+        : `+91${String(newPhone || "").replace(/\D/g, "")}`;
+
+      await userService.changePhone(normalizedPhone);
+
+      if (!phoneRecaptchaRef.current) {
+        phoneRecaptchaRef.current = new RecaptchaVerifier(
+          firebaseAuth,
+          "firebase-recaptcha-change-phone",
+          {
+            size: "invisible",
+            callback: () => {
+              // reCAPTCHA resolved
+            },
+          },
+        );
+      }
+
+      const confirmation = await signInWithPhoneNumber(
+        firebaseAuth,
+        normalizedPhone,
+        phoneRecaptchaRef.current,
+      );
+
+      phoneConfirmationRef.current = confirmation;
+      setPhoneFirebaseConfigured(true);
       setChangePhoneOpen(false);
       setPhoneOtpOpen(true);
-      toast.success("OTP sent to new phone");
+      toast.success("OTP sent to new phone via Firebase SMS");
     } catch (error) {
-      toast.error(error?.response?.data?.message || "Could not change phone");
+      console.error("Change phone error:", error);
+
+      if (
+        error?.code === "auth/configuration-not-found" ||
+        error?.code === "auth/internal-error" ||
+        error?.message?.includes("CONFIGURATION_NOT_FOUND") ||
+        error?.message?.includes("404")
+      ) {
+        phoneRecaptchaRef.current = null;
+        setPhoneFirebaseConfigured(false);
+        setChangePhoneOpen(false);
+        setPhoneOtpOpen(true);
+        toast("Using alternative verification. Check your email for OTP.", {
+          duration: 4000,
+          icon: "ℹ️",
+        });
+      } else {
+        toast.error(
+          error?.response?.data?.message ||
+            error?.message ||
+            "Could not change phone",
+        );
+      }
     }
   };
 
   const verifyPhoneOtp = async () => {
     try {
-      await userService.verifyNewPhone(phoneOtp);
+      if (phoneFirebaseConfigured && phoneConfirmationRef.current) {
+        const cred = await phoneConfirmationRef.current.confirm(phoneOtp);
+        const idToken = await cred.user.getIdToken(true);
+        await userService.verifyNewPhone({ idToken });
+      } else {
+        // Fallback: backend OTP verification
+        await userService.verifyNewPhone(phoneOtp);
+      }
+
       setPhoneOtpOpen(false);
       setPhoneOtp("");
       const pr = await userService.getProfile();
@@ -268,7 +329,11 @@ export default function ProfileSettingsPage({ role = "tenant" }) {
       dispatch(updateUser({ phone: pr.user.phone }));
       toast.success("Phone updated");
     } catch (error) {
-      toast.error(error?.response?.data?.message || "OTP verification failed");
+      toast.error(
+        error?.response?.data?.message ||
+          error?.message ||
+          "OTP verification failed",
+      );
     }
   };
 
@@ -670,6 +735,7 @@ export default function ProfileSettingsPage({ role = "tenant" }) {
         title="Change phone"
         onClose={() => setChangePhoneOpen(false)}
       >
+        <div id="firebase-recaptcha-change-phone" className="hidden" />
         <input
           className="w-full rounded-xl border border-gray-300 px-4 py-3 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
           placeholder="+91XXXXXXXXXX"

@@ -2,8 +2,13 @@ node_modules/
 client/node_modules/
 server/node_modules/
 client/dist/
+
+# Environment files: ignore .env (contains secrets), keep .env.example (template)
 .env
 server/.env
-!.env.example
+client/.env
+!server/.env.example
+!client/.env.example
+
 npm-debug.log*
 .DS_Store

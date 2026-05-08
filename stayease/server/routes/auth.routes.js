@@ -74,10 +74,21 @@ router.post(
   [
     phone,
     body("otp")
+      .optional()
       .isLength({ min: 6, max: 6 })
       .withMessage("OTP must be 6 digits")
       .isNumeric()
       .withMessage("OTP must be numeric"),
+    body("idToken")
+      .optional()
+      .isString()
+      .withMessage("idToken must be a string"),
+    body().custom((value) => {
+      if (!value.idToken && !value.otp) {
+        throw new Error("Either otp or idToken is required");
+      }
+      return true;
+    }),
     validateRequest,
   ],
   verifyOtp,

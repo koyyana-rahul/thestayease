@@ -4,7 +4,7 @@ const User = require("../models/User");
 const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/apiError");
 const { sendEmail } = require("../utils/email");
-const { sendSms } = require("../utils/sms");
+const { verifyFirebasePhoneIdToken } = require("../utils/firebaseAuth");
 const { uploadImage } = require("../utils/cloudinary");
 
 const OTP_EXPIRY_MS = 5 * 60 * 1000;
@@ -174,18 +174,21 @@ exports.changePhone = asyncHandler(async (req, res) => {
   user.lastOtpSentAt = new Date();
   await user.save();
 
-  await sendSms({
-    phone: normalizedPhone,
-    message: `Your StayEase phone change OTP is ${otp}`,
+  await sendEmail({
+    to: user.email,
+    subject: "StayEase phone change verification code",
+    text: `Your StayEase phone change OTP is ${otp}. If using Firebase phone auth, verify the new phone in app and submit Firebase idToken to /api/users/verify-new-phone.`,
   });
 
-  return res
-    .status(200)
-    .json({ success: true, message: "OTP sent to new phone" });
+  return res.status(200).json({
+    success: true,
+    message:
+      "OTP sent to email. For SMS OTP, use Firebase phone auth and verify using idToken.",
+  });
 });
 
 exports.verifyNewPhone = asyncHandler(async (req, res) => {
-  const { otp } = req.body;
+  const { otp, idToken } = req.body;
   const user = await User.findById(req.user.userId).select("+otpCode");
   if (!user) throw new ApiError("Account no longer exists", 404);
 
@@ -193,6 +196,21 @@ exports.verifyNewPhone = asyncHandler(async (req, res) => {
     throw new ApiError("Validation failed", 400, [
       { field: "otp", message: "No pending phone change found" },
     ]);
+  }
+
+  if (idToken) {
+    await verifyFirebasePhoneIdToken(idToken, user.pendingPhone);
+
+    user.phone = user.pendingPhone;
+    user.pendingPhone = null;
+    user.isPhoneVerified = true;
+    user.otpCode = null;
+    user.otpExpiry = null;
+    await user.save();
+
+    return res
+      .status(200)
+      .json({ success: true, message: "Phone changed and verified via Firebase" });
   }
 
   if (!user.otpCode || !user.otpExpiry || user.otpExpiry < new Date()) {

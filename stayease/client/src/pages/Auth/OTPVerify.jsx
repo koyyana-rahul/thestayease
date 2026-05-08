@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useLocation, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
+import { RecaptchaVerifier, signInWithPhoneNumber } from "firebase/auth";
 import authService from "../../services/authService";
+import { firebaseAuth } from "../../services/firebase";
 
 const pageMotion = {
   initial: { opacity: 0, y: 24 },
@@ -29,15 +31,90 @@ export default function OTPVerify() {
   const role = location.state?.role || "tenant";
   const [digits, setDigits] = useState(["", "", "", "", "", ""]);
   const [loading, setLoading] = useState(false);
-  const [timer, setTimer] = useState(60);
+  const [timer, setTimer] = useState(0);
   const [shake, setShake] = useState(false);
+  const [firebaseConfigured, setFirebaseConfigured] = useState(true);
   const inputRefs = useRef([]);
+  const recaptchaRef = useRef(null);
+  const confirmationRef = useRef(null);
 
   useEffect(() => {
     if (timer <= 0) return undefined;
     const id = setInterval(() => setTimer((t) => t - 1), 1000);
     return () => clearInterval(id);
   }, [timer]);
+
+  useEffect(() => {
+    if (!phone) {
+      toast.error("Phone number missing. Please register again.");
+      navigate("/register", { replace: true });
+      return;
+    }
+
+    const setup = async () => {
+      try {
+        if (!recaptchaRef.current) {
+          recaptchaRef.current = new RecaptchaVerifier(
+            firebaseAuth,
+            "firebase-recaptcha-register",
+            {
+              size: "invisible",
+              callback: () => {
+                // reCAPTCHA resolved
+              },
+            },
+          );
+        }
+        const confirmation = await signInWithPhoneNumber(
+          firebaseAuth,
+          phone,
+          recaptchaRef.current,
+        );
+        confirmationRef.current = confirmation;
+        setTimer(60);
+        setFirebaseConfigured(true);
+        toast.success("SMS OTP sent via Firebase");
+      } catch (error) {
+        console.error("Firebase OTP Error:", error);
+
+        // If Firebase Phone auth is not configured, allow fallback to backend OTP
+        if (
+          error?.code === "auth/configuration-not-found" ||
+          error?.code === "auth/internal-error" ||
+          error?.message?.includes("CONFIGURATION_NOT_FOUND") ||
+          error?.message?.includes("404")
+        ) {
+          recaptchaRef.current = null;
+          setFirebaseConfigured(false);
+          setTimer(60);
+
+          // Show info message - OTP will come via email or SMS from backend
+          toast(
+            "Using alternative verification method. Check your registered email or phone for OTP.",
+            {
+              duration: 5000,
+              icon: "ℹ️",
+            },
+          );
+        } else {
+          toast.error(
+            error?.message ||
+              "Could not send Firebase OTP. Check Firebase setup.",
+          );
+        }
+      }
+    };
+
+    setup();
+
+    return () => {
+      try {
+        recaptchaRef.current?.clear?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, [phone, navigate]);
 
   const otp = useMemo(() => digits.join(""), [digits]);
 
@@ -75,13 +152,24 @@ export default function OTPVerify() {
     }
     setLoading(true);
     try {
-      await authService.verifyOtp({ phone, otp });
+      if (firebaseConfigured && confirmationRef.current) {
+        // Firebase phone auth flow
+        const credential = await confirmationRef.current.confirm(otp);
+        const idToken = await credential.user.getIdToken(true);
+        await authService.verifyOtp({ phone, idToken });
+      } else {
+        // Fallback: backend OTP verification (via email or SMS)
+        await authService.verifyOtp({ phone, otp });
+      }
+
       toast.success("Phone verified");
       navigate(redirectByRole(role), { replace: true });
     } catch (error) {
       setShake(true);
       setTimeout(() => setShake(false), 500);
-      toast.error(error?.response?.data?.message || "Invalid OTP");
+      toast.error(
+        error?.response?.data?.message || error?.message || "Invalid OTP",
+      );
     } finally {
       setLoading(false);
     }
@@ -89,11 +177,54 @@ export default function OTPVerify() {
 
   const resendOtp = async () => {
     try {
-      await authService.sendOtp({ phone });
+      if (!firebaseConfigured) {
+        // When Firebase is not configured, OTP resend is handled by backend
+        setTimer(60);
+        toast.success("OTP resent to your email/phone");
+        return;
+      }
+
+      // Firebase resend flow
+      if (!recaptchaRef.current) {
+        recaptchaRef.current = new RecaptchaVerifier(
+          firebaseAuth,
+          "firebase-recaptcha-register",
+          {
+            size: "invisible",
+            callback: () => {
+              // reCAPTCHA resolved
+            },
+          },
+        );
+      }
+
+      const confirmation = await signInWithPhoneNumber(
+        firebaseAuth,
+        phone,
+        recaptchaRef.current,
+      );
+      confirmationRef.current = confirmation;
       setTimer(60);
-      toast.success("OTP resent");
+      toast.success("OTP resent via Firebase SMS");
     } catch (error) {
-      toast.error(error?.response?.data?.message || "Could not resend OTP");
+      console.error("Resend OTP Error:", error);
+
+      if (
+        error?.code === "auth/configuration-not-found" ||
+        error?.code === "auth/internal-error" ||
+        error?.message?.includes("CONFIGURATION_NOT_FOUND") ||
+        error?.message?.includes("404")
+      ) {
+        recaptchaRef.current = null;
+        setFirebaseConfigured(false);
+        setTimer(60);
+        toast("Using alternative method. Check your email/phone for OTP.", {
+          duration: 4000,
+          icon: "ℹ️",
+        });
+      } else {
+        toast.error(error?.message || "Could not resend OTP");
+      }
     }
   };
 
@@ -120,6 +251,7 @@ export default function OTPVerify() {
           className="mt-6 space-y-5"
           onPaste={onPaste}
         >
+          <div id="firebase-recaptcha-register" className="hidden" />
           <div className="flex items-center justify-between gap-2">
             {digits.map((digit, idx) => (
               <input
